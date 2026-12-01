@@ -11,6 +11,10 @@
 - Run uv run pytest for focused tests and uv run ruff check . before handoff.
 - Do not send real Telegram messages without a named destination and explicit authorization.
 
+## Release audience
+
+- Telegram bot audience: `shared`.
+
 <!-- codex-config:bots:begin -->
 <!-- codex-config:source bots/AGENTS.md -->
 
