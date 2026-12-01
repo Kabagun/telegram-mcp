@@ -1,7 +1,16 @@
 import base64
 import json
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
-from telegram_ping_mcp.attachments import INLINE_ATTACHMENT_BYTES, attachment_content
+from telegram_ping_mcp import attachments
+from telegram_ping_mcp.attachments import (
+    DOWNLOAD_LINK_TTL,
+    INLINE_ATTACHMENT_BYTES,
+    attachment_content,
+    attachment_download_url,
+    verified_download_grant,
+)
 
 
 def item(data=b"synthetic content", mime="application/octet-stream"):
@@ -51,3 +60,16 @@ def test_large_file_is_never_base64_encoded_or_previewed(monkeypatch):
     assert len(content) == 1
     assert len(content[0].text) < 1000
     assert json.loads(content[0].text)["size"] == INLINE_ATTACHMENT_BYTES + 1
+
+
+def test_temporary_download_link_expires_at_its_deadline(monkeypatch):
+    issued = 1_800_000_000
+    clock = SimpleNamespace(time=lambda: issued)
+    monkeypatch.setattr(attachments, "time", clock)
+    key = "synthetic-signing-key"
+    grant = "a" * 64
+    url = urlsplit(attachment_download_url("https://connector.example", key, "b" * 32, grant))
+    clock.time = lambda: issued + DOWNLOAD_LINK_TTL - 1
+    assert verified_download_grant(key, url.path, url.query.encode()) == grant
+    clock.time = lambda: issued + DOWNLOAD_LINK_TTL
+    assert verified_download_grant(key, url.path, url.query.encode()) is None

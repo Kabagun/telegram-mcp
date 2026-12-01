@@ -760,6 +760,80 @@ async def test_public_discovery_challenges_and_attachment_http_ownership(server)
             assert server.telegram.downloads == 2
 
 
+@pytest.mark.parametrize("indexed_size", [None, 10 * 1024 * 1024 + 1], ids=["unknown", "large"])
+async def test_oauth_attachment_temporary_download_link_is_scoped_and_revocable(
+    server, indexed_size
+):
+    async with server() as server:
+        attachment_id = server.own["attachment"]["id"]
+        # Exercise the index-size branch without allocating or transferring a large fixture.
+        with sqlite3.connect(server.runtime.config.database_path) as database:
+            database.execute(
+                "UPDATE inbound_messages SET attachment_size = ? WHERE attachment_id = ?",
+                (indexed_size, attachment_id),
+            )
+        async with connected(server, "alpha") as session:
+            result = await session.call_tool("get_attachment", {"attachment_id": attachment_id})
+            assert not result.isError, result.content
+            assert len(result.content) == 1
+            assert result.content[0].type == "text"
+            metadata = json.loads(result.content[0].text)
+
+        assert server.telegram.calls == []
+        assert metadata["size"] == indexed_size
+        assert metadata["download_path"] == f"/attachments/{attachment_id}"
+        url = httpx.URL(metadata["download_url"])
+        assert url.scheme == "https"
+        assert url.host == "connector.example"
+        assert url.port in {None, 443}
+        assert not url.username and not url.password and not url.fragment
+        assert url.path == metadata["download_path"]
+        assert set(url.params) == {"download"}
+        assert url.params["download"]
+        assert all(token not in str(url) for token in server.tokens.values())
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.app), base_url=BASE_URL
+        ) as http:
+            # The bearer-protected path does not become public when a link is minted.
+            response = await http.get(metadata["download_path"])
+            assert response.status_code == 401
+            token = url.params["download"]
+            tampered = url.copy_set_param(
+                "download", token[:-1] + ("0" if token[-1] != "0" else "1")
+            )
+            for denied_url in (
+                tampered,
+                url.copy_with(path="/attachments/" + server.foreign["attachment"]["id"]),
+                url.copy_with(path="/attachments/" + server.group["attachment"]["id"]),
+            ):
+                response = await http.get(denied_url)
+                assert response.status_code in {401, 403}
+                assert server.telegram.calls == []
+                assert server.telegram.downloads == 0
+
+            response = await http.get(url)
+            assert response.status_code == 200
+            assert response.content == FILE_BYTES
+            assert response.headers["cache-control"] == "no-store"
+            assert server.telegram.downloads == 1
+
+            response = await http.get(
+                metadata["download_path"],
+                headers={"Authorization": "Bearer " + server.tokens["alpha"]},
+            )
+            assert response.status_code == 200
+            assert response.content == FILE_BYTES
+            assert server.telegram.downloads == 2
+
+            calls_before_revoke = list(server.telegram.calls)
+            server.runtime.oauth.revoke_user(ALPHA)
+            response = await http.get(url)
+            assert response.status_code in {401, 403}
+            assert server.telegram.calls == calls_before_revoke
+            assert server.telegram.downloads == 2
+
+
 async def test_oauth_unlink_own_user_revokes_only_their_grant(server):
     async with server() as server:
         async with connected(server, "alpha") as session:

@@ -46,6 +46,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route, request_response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .authorization import OAuthPrincipal
 from .onboarding import PRIVACY_NOTICE
 
 OAUTH_SCOPE = "telegram"
@@ -753,19 +754,32 @@ class OAuthProvider(
         # Commit replay revocation before returning the protocol error.
         raise TokenError("invalid_grant", "Refresh token is invalid or already consumed")
 
-    async def load_access_token(self, token: str) -> UserAccessToken | None:
-        if len(token) > 256:
-            return None
+    def _active_access_grant(self, access_hash: str) -> sqlite3.Row | None:
         with self._db() as db:
             row = db.execute(
                 "SELECT * FROM grants WHERE access_hash = ? AND access_expires > ?",
-                (_hash(token), int(time.time())),
+                (access_hash, int(time.time())),
             ).fetchone()
         if (
             row is None
             or row["resource"] != self.resource_url
             or self._user(row["user_key"], row["telegram_user_id"]) is None
         ):
+            return None
+        return row
+
+    def download_principal(self, verified_access_hash: str) -> OAuthPrincipal | None:
+        """Resolve a signed download link to a still-valid OAuth connection."""
+        row = self._active_access_grant(verified_access_hash)
+        if row is None or OAUTH_SCOPE not in json.loads(row["scopes"]):
+            return None
+        return {"user_key": row["user_key"], "telegram_user_id": row["telegram_user_id"]}
+
+    async def load_access_token(self, token: str) -> UserAccessToken | None:
+        if len(token) > 256:
+            return None
+        row = self._active_access_grant(_hash(token))
+        if row is None:
             return None
         return UserAccessToken(
             token=token,

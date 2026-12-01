@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 
 from mcp.server.auth.routes import build_resource_metadata_url, create_protected_resource_routes
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel.server import request_ctx
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from mcp.types import Tool, ToolAnnotations
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, StrictBool, StrictInt, with_config
@@ -28,7 +29,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 from typing_extensions import TypedDict
 
-from .attachments import AttachmentContent, attachment_content
+from .attachments import (
+    INLINE_ATTACHMENT_BYTES,
+    AttachmentContent,
+    attachment_content,
+    attachment_download_url,
+    verified_download_grant,
+)
 from .authorization import is_oauth, principal, require_message, require_private_chat, require_user
 from .broadcast import BroadcastError, broadcast_release
 from .config import Config
@@ -45,6 +52,7 @@ from .telegram import TelegramAPIError, TelegramClient, TelegramTransportError
 from .telegram_history import BotHistoryReader
 
 logger = logging.getLogger(__name__)
+_OAUTH_ACCESS_HASH = "telegram_oauth_access_hash"
 
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
@@ -317,6 +325,7 @@ class BearerMiddleware:
         allowed_hosts: tuple[str, ...] = (),
     ) -> None:
         self.app = app
+        self.download_key = token
         self.expected = ("Bearer " + token).encode("utf-8")
         self.oauth = oauth
         self.public_paths = public_paths
@@ -337,6 +346,7 @@ class BearerMiddleware:
             values = [value for key, value in scope["headers"] if key.lower() == b"authorization"]
             authenticated = False
             scope.pop("telegram_oauth_user", None)
+            scope.pop(_OAUTH_ACCESS_HASH, None)
             if len(values) == 1 and len(values[0]) <= 4096:
                 if hmac.compare_digest(values[0], self.expected):
                     authenticated = True
@@ -355,6 +365,17 @@ class BearerMiddleware:
                             "user_key": grant.user_key,
                             "telegram_user_id": grant.telegram_user_id,
                         }
+                        scope[_OAUTH_ACCESS_HASH] = hashlib.sha256(token.encode()).hexdigest()
+                        authenticated = True
+            elif not values and self.oauth is not None and scope["method"] in {"GET", "HEAD"}:
+                access_hash = verified_download_grant(
+                    self.download_key, scope["path"], scope["query_string"]
+                )
+                if access_hash is not None:
+                    identity = self.oauth.download_principal(access_hash)
+                    if identity is not None:
+                        scope["telegram_oauth_user"] = identity
+                        scope[_OAUTH_ACCESS_HASH] = access_hash
                         authenticated = True
             if not authenticated:
                 challenge = "Bearer"
@@ -799,8 +820,21 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         if runtime.inbound is None:
             raise ValueError("Telegram inbox is not ready.")
         metadata = runtime.inbound.attachment_info(attachment_id)
-        if metadata["size"] is None or metadata["size"] > 10 * 1024 * 1024:
-            return attachment_content(metadata)
+        size = metadata["size"]
+        if size is None or size > INLINE_ATTACHMENT_BYTES:
+            context = request_ctx.get(None)
+            request = context.request if context is not None else None
+            access_hash = request.scope.get(_OAUTH_ACCESS_HASH) if request is not None else None
+            url = None
+            if (
+                access_hash is not None
+                and runtime.oauth is not None
+                and (size is None or size <= metadata["max_download_bytes"])
+            ):
+                url = attachment_download_url(
+                    runtime.oauth.issuer_url, runtime.config.auth_token, attachment_id, access_hash
+                )
+            return attachment_content(metadata, download_url=url)
         async with runtime.download_lock:
             return attachment_content(await runtime.inbound.read_attachment(attachment_id))
 
@@ -925,21 +959,31 @@ def create_http_app(runtime: Runtime, mcp: FastMCP | None = None) -> Starlette:
         except ValueError:
             return JSONResponse({"error": "Access denied."}, status_code=403)
         try:
-            async with runtime.download_lock:
-                item = await runtime.inbound.read_attachment(request.path_params["attachment_id"])
+            attachment_id = request.path_params["attachment_id"]
+            if request.method == "HEAD":
+                item = runtime.inbound.attachment_info(attachment_id)
+            else:
+                async with runtime.download_lock:
+                    item = await runtime.inbound.read_attachment(attachment_id)
         except ServiceError as error:
             return JSONResponse({"error": str(error)}, status_code=400)
+        access_hash = request.scope.get(_OAUTH_ACCESS_HASH)
+        if access_hash is not None and runtime.oauth.download_principal(access_hash) is None:
+            return JSONResponse({"error": "Access denied."}, status_code=403)
+        headers = {
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(item["name"], safe=""),
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+            "X-Accel-Buffering": "no",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+        }
+        if request.method == "HEAD" and item["size"] is not None:
+            headers["Content-Length"] = str(item["size"])
         return Response(
-            item["data"],
+            item.get("data"),
             media_type=item["mime_type"],
-            headers={
-                "Content-Disposition": "attachment; filename*=UTF-8''"
-                + quote(item["name"], safe=""),
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-                "X-Accel-Buffering": "no",
-                "Content-Security-Policy": "sandbox; default-src 'none'",
-            },
+            headers=headers,
         )
 
     app = mcp.streamable_http_app()
