@@ -62,6 +62,15 @@ def test_large_file_is_never_base64_encoded_or_previewed(monkeypatch):
     assert json.loads(content[0].text)["size"] == INLINE_ATTACHMENT_BYTES + 1
 
 
+def test_inline_size_budget_leaves_room_for_json_encoding():
+    # A text preview with escaped control characters increases the serialized size too.
+    source = item(b"\x00" * INLINE_ATTACHMENT_BYTES, "text/plain")
+    blocks = attachment_content(source)
+    encoded = json.dumps([block.model_dump(mode="json") for block in blocks]).encode()
+    assert base64.b64decode(blocks[-1].resource.blob) == source["data"]
+    assert len(encoded) < 8 * 1024 * 1024
+
+
 def test_temporary_download_link_expires_at_its_deadline(monkeypatch):
     issued = 1_800_000_000
     clock = SimpleNamespace(time=lambda: issued)

@@ -11,7 +11,8 @@ from urllib.parse import quote
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
 
 AttachmentContent = TextContent | ImageContent | EmbeddedResource
-INLINE_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Keep the Base64 payload below 7 MiB, leaving room for MCP JSON/SSE envelopes.
+INLINE_ATTACHMENT_BYTES = 5 * 1024 * 1024
 DOWNLOAD_LINK_TTL = 300
 _DOWNLOAD_PATH = re.compile(r"/attachments/[A-Za-z0-9_-]{32}")
 _DOWNLOAD_QUERY = re.compile(rb"download=([a-f0-9]{64})\.([0-9]{1,12})\.([a-f0-9]{64})")
@@ -60,7 +61,8 @@ def attachment_content(
                 download_url=download_url,
                 download_url_expires_in_seconds=DOWNLOAD_LINK_TTL,
                 download_instructions=(
-                    "Use download_url as a clickable HTTPS download link for this file. "
+                    "Download the original file from download_url over HTTPS if you need to "
+                    "analyze its contents. You can also present this as a clickable download link. "
                     "It expires in five minutes and needs no additional authorization header. "
                     "Call get_attachment again for a fresh link."
                 ),

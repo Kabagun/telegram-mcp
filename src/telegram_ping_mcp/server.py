@@ -821,22 +821,27 @@ def create_mcp(runtime: Runtime) -> FastMCP:
             raise ValueError("Telegram inbox is not ready.")
         metadata = runtime.inbound.attachment_info(attachment_id)
         size = metadata["size"]
-        if size is None or size > INLINE_ATTACHMENT_BYTES:
-            context = request_ctx.get(None)
-            request = context.request if context is not None else None
-            access_hash = request.scope.get(_OAUTH_ACCESS_HASH) if request is not None else None
-            url = None
-            if (
-                access_hash is not None
-                and runtime.oauth is not None
-                and (size is None or size <= metadata["max_download_bytes"])
-            ):
-                url = attachment_download_url(
-                    runtime.oauth.issuer_url, runtime.config.auth_token, attachment_id, access_hash
-                )
-            return attachment_content(metadata, download_url=url)
-        async with runtime.download_lock:
-            return attachment_content(await runtime.inbound.read_attachment(attachment_id))
+        if size is not None and size <= INLINE_ATTACHMENT_BYTES:
+            async with runtime.download_lock:
+                item = await runtime.inbound.read_attachment(attachment_id)
+                if item["size"] <= INLINE_ATTACHMENT_BYTES:
+                    return attachment_content(item)
+                # The actual file exceeded the inline budget despite its index size.
+                size = metadata["size"] = item["size"]
+
+        context = request_ctx.get(None)
+        request = context.request if context is not None else None
+        access_hash = request.scope.get(_OAUTH_ACCESS_HASH) if request is not None else None
+        url = None
+        if (
+            access_hash is not None
+            and runtime.oauth is not None
+            and (size is None or size <= metadata["max_download_bytes"])
+        ):
+            url = attachment_download_url(
+                runtime.oauth.issuer_url, runtime.config.auth_token, attachment_id, access_hash
+            )
+        return attachment_content(metadata, download_url=url)
 
     @mcp.tool(annotations=_IDEMPOTENT_WRITE)
     async def reply_message(message_id: int, text: str, request_id: str) -> dict[str, Any]:

@@ -37,12 +37,13 @@ class SyntheticTelegram:
         self.sends = []
         self.downloads = 0
         self.edit_error_code = None
+        self.file_bytes = FILE_BYTES
 
     def __call__(self, request):
         if "/file/" in request.url.path:
             self.downloads += 1
             self.calls.append(("download", {}))
-            return httpx.Response(200, content=FILE_BYTES)
+            return httpx.Response(200, content=self.file_bytes)
         method = request.url.path.rsplit("/", 1)[-1]
         arguments = json.loads(request.content)
         self.calls.append((method, arguments))
@@ -54,7 +55,7 @@ class SyntheticTelegram:
             result = {
                 "file_id": arguments["file_id"],
                 "file_path": "documents/fixture.txt",
-                "file_size": len(FILE_BYTES),
+                "file_size": len(self.file_bytes),
             }
         elif method in {"sendMessage", "sendDocument"}:
             self.sends.append(arguments)
@@ -832,6 +833,45 @@ async def test_oauth_attachment_temporary_download_link_is_scoped_and_revocable(
             assert response.status_code in {401, 403}
             assert server.telegram.calls == calls_before_revoke
             assert server.telegram.downloads == 2
+
+
+@pytest.mark.parametrize(
+    ("size", "indexed_size"),
+    [(7_000_000, 7_000_000), (10 * 1024 * 1024, 10 * 1024 * 1024), (7_000_000, 1000)],
+)
+async def test_large_attachment_keeps_mcp_response_small_and_downloads_all_bytes(
+    server, size, indexed_size
+):
+    async with server() as server:
+        attachment_id = server.own["attachment"]["id"]
+        server.telegram.file_bytes = b"synthetic\n" * (size // 10) + b"x" * (size % 10)
+        assert len(server.telegram.file_bytes) == size
+        with sqlite3.connect(server.runtime.config.database_path) as database:
+            database.execute(
+                "UPDATE inbound_messages SET attachment_size = ?, "
+                "attachment_mime_type = 'application/octet-stream' WHERE attachment_id = ?",
+                (indexed_size, attachment_id),
+            )
+
+        async with connected(server, "alpha") as session:
+            result = await session.call_tool("get_attachment", {"attachment_id": attachment_id})
+            assert not result.isError
+            assert len(result.content) == 1 and result.content[0].type == "text"
+            assert len(result.model_dump_json().encode()) < 2048
+            metadata = json.loads(result.content[0].text)
+            assert metadata["size"] == size
+            assert "download_url" in metadata
+        expected_downloads = int(size != indexed_size)
+        assert server.telegram.downloads == expected_downloads
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.app), base_url=BASE_URL
+        ) as http:
+            response = await http.get(metadata["download_url"])
+            assert response.status_code == 200
+            assert response.content == server.telegram.file_bytes
+            assert int(response.headers["content-length"]) == size
+        assert server.telegram.downloads == expected_downloads + 1
 
 
 async def test_oauth_unlink_own_user_revokes_only_their_grant(server):
