@@ -44,7 +44,7 @@ from .inbox import InboundController, InboxStore
 from .migration import snapshot_history_migration
 from .oauth import OAUTH_SCOPE, OAuthProvider
 from .onboarding import command_menu
-from .outbound import OutboundSender
+from .outbound import MAX_SOURCE_LENGTH, OutboundSender
 from .polling import Poller
 from .service import Service, ServiceError, _safe_text
 from .store import Store
@@ -80,6 +80,16 @@ class OutgoingFile(TypedDict):
     file_id: Required[str]
     mime_type: NotRequired[str]
     file_name: NotRequired[str]
+
+
+AgentSource = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_SOURCE_LENGTH,
+        description="Title of the AI chat, task or automation, or a descriptive agent name.",
+    ),
+]
 
 
 class TelegramMCP(FastMCP):
@@ -437,12 +447,15 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         "A sent status means Telegram accepted the message, not delivery or reading. "
         "Use get_profiles to identify eligible Telegram accounts, get_messages to read their "
         "conversation, get_attachment to read a file, and send_message for text, files, "
-        "or replies. "
+        "or replies. Every send requires source: the name of the current AI chat, task, "
+        "or automation. If its title is unavailable, supply a short descriptive agent name. "
+        "The server renders the source above the text or caption; omit it from the body. "
         "When a Telegram request clearly adds to or corrects an earlier bot message, "
         "edit that message in place even if the user does not explicitly say 'edit'. "
         "For example, 'add that the meeting starts at 3' can refer to the previous "
         "Telegram message. Find the exact outgoing message with get_messages, read its "
-        "current text and preserve the parts the user did not ask to change. Use the "
+        "current text and preserve the parts the user did not ask to change. Keep the "
+        "original message's source when editing and pass only the body as text. Use the "
         "selected profile_id and local id with edit_message. If the target or intent is "
         "unclear, ask whether to update an existing message or send a new one. "
         "get_messages includes incoming and sent bot messages by default; outgoing bodies "
@@ -628,6 +641,7 @@ def create_mcp(runtime: Runtime) -> FastMCP:
     async def send_message(
         profile_id: str,
         request_id: str,
+        source: AgentSource,
         text: str = "",
         message_id: int | None = None,
         attachment_id: str | None = None,
@@ -639,6 +653,10 @@ def create_mcp(runtime: Runtime) -> FastMCP:
 
         Always provide profile_id from get_profiles; never guess an account when the
         user has not selected among several. Reuse request_id only for exact retries.
+        source is required: the current chat, task, or automation title, or a short
+        descriptive agent name if the title is unavailable (single line, 1..128 characters).
+        The bot renders a bold source header. Provide only the message body in text.
+        The header counts toward the Telegram text/caption length limit.
         message_id replies to an indexed incoming or sent message belonging to this account.
         attachment_id reuses a stored incoming file. file accepts a user attachment
         or a file created in this conversation, including a generated PDF.
@@ -667,6 +685,7 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         result = await runtime.require_sender().send(
             user_key=user["user_key"],
             request_id=_request_id(request_id),
+            source=source,
             text=text,
             message_id=message_id,
             attachment_id=attachment_id,
@@ -682,7 +701,7 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         )
     )
     async def edit_message(
-        profile_id: str, message_id: StrictInt, text: str, request_id: str
+        profile_id: str, message_id: StrictInt, text: str, request_id: str, source: AgentSource
     ) -> dict[str, Any]:
         """Replace the text of an indexed outgoing bot message in the selected private chat.
 
@@ -691,6 +710,8 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         Use this when a Telegram request adds to or corrects an identifiable earlier
         message, including follow-ups like "add that the meeting starts at 3". Choose
         an outgoing text message with no attachment and preserve the rest of its text.
+        Pass its existing agent source in source and the body without the source header
+        in text. For older messages without a header, use your current chat or task name.
         Ask if several profiles or messages match. Use a new request_id for each intended edit
         and reuse it only for exact retries. An edited status confirms Telegram applied
         the edit. If status is unknown, check the message before trying a new request.
@@ -701,6 +722,7 @@ def create_mcp(runtime: Runtime) -> FastMCP:
             message_id=message_id,
             text=text,
             request_id=_request_id(request_id),
+            source=source,
         )
         return _delivery_result(result, request_id)
 

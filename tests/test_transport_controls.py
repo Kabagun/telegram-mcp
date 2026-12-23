@@ -26,6 +26,7 @@ async def test_upload_sends_exact_bytes_caption_and_reply_without_parse_mode():
             file_name="report.txt",
             mime_type="text/plain",
             caption="Plain <caption>",
+            caption_entities=[{"type": "bold", "offset": 0, "length": 5}],
             reply_to_message_id=3,
             disable_notification=True,
         )
@@ -41,6 +42,9 @@ async def test_upload_sends_exact_bytes_caption_and_reply_without_parse_mode():
     assert parts["document"].get_payload(decode=True) == b"synthetic file"
     assert parts["document"].get_filename() == "report.txt"
     assert parts["caption"].get_content() == "Plain <caption>"
+    assert json.loads(parts["caption_entities"].get_content()) == [
+        {"type": "bold", "offset": 0, "length": 5}
+    ]
     assert parts["disable_notification"].get_content() == "true"
     assert json.loads(parts["reply_parameters"].get_content()) == {
         "message_id": 3,

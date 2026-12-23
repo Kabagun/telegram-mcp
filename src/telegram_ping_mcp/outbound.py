@@ -13,10 +13,11 @@ from typing import Any
 from .config import MAX_ATTACHMENT_BYTES
 from .file_inputs import FileDownloader, FileInput, parse_file_input
 from .inbox import InboundController, InboxStore
-from .service import Service, ServiceError, _integer, _message_text, _safe_text, _utf16_length
+from .service import Service, ServiceError, _integer, _safe_text, _utf16_length
 from .store import Store
 from .telegram import TelegramAPIError, TelegramClient, TelegramTransportError
 
+MAX_SOURCE_LENGTH = 128
 _UNAVAILABLE = "Telegram delivery is unavailable for this verified user."
 _REPLY_UNAVAILABLE = "Reply target is unavailable for this verified user or private chat."
 _ATTACHMENT_UNAVAILABLE = "Attachment is unavailable for this verified user or private chat."
@@ -37,6 +38,21 @@ _PREPARATION_ERRORS = {
 }
 _KINDS = {"document", "photo", "audio", "video", "voice", "animation"}
 logger = logging.getLogger(__name__)
+
+
+def _attributed_text(
+    source: str, text: str, *, has_attachment: bool = False
+) -> tuple[str, list[dict[str, Any]]]:
+    source = _safe_text(source, maximum=MAX_SOURCE_LENGTH).strip()
+    if len(source.splitlines()) != 1:
+        raise ServiceError("Source must be a single line.")
+    limit = 1024 if has_attachment else 4096
+    text = _safe_text(text, maximum=limit, multiline=True, allow_blank=has_attachment)
+    header = f"🤖 Агент: {source}"
+    rendered = f"{header}\n\n{text}" if text else header
+    if _utf16_length(rendered) > limit:
+        raise ServiceError("Message or caption exceeds the allowed length including the source.")
+    return rendered, [{"type": "bold", "offset": 0, "length": _utf16_length(header)}]
 
 
 class OutboundSender:
@@ -85,10 +101,10 @@ class OutboundSender:
             raise ServiceError(_UNAVAILABLE)
 
     async def edit(
-        self, *, user_key: str, message_id: int, text: str, request_id: str
+        self, *, user_key: str, message_id: int, text: str, request_id: str, source: str
     ) -> dict[str, Any]:
         request_id = _safe_text(request_id, maximum=128)
-        text = _message_text(text)
+        text, entities = _attributed_text(source, text)
         user = self._binding(user_key)
         target = self._inbox.get_message(
             _integer(message_id), include_direction=True, include_content=False
@@ -111,7 +127,9 @@ class OutboundSender:
         if not duplicate:
             status, error = "sent", None
             try:
-                await self._bot.edit_message_text(user["chat_id"], telegram_id, text)
+                await self._bot.edit_message_text(
+                    user["chat_id"], telegram_id, text, entities=entities
+                )
             except TelegramAPIError as exc:
                 if exc.code >= 500:
                     status, error = "unknown", _EDIT_UNKNOWN
@@ -142,6 +160,7 @@ class OutboundSender:
         *,
         user_key: str,
         request_id: str,
+        source: str,
         text: str = "",
         message_id: int | None = None,
         attachment_id: str | None = None,
@@ -156,6 +175,7 @@ class OutboundSender:
         return await self.send_now(
             user_key=user_key,
             request_id=request_id,
+            source=source,
             text=text,
             message_id=message_id,
             attachment_id=attachment_id,
@@ -167,6 +187,7 @@ class OutboundSender:
         *,
         user_key: str,
         request_id: str,
+        source: str,
         text: str = "",
         message_id: int | None = None,
         attachment_id: str | None = None,
@@ -177,10 +198,7 @@ class OutboundSender:
         if attachment_id is not None and file is not None:
             raise ServiceError("Choose one attachment per message.")
         has_attachment = attachment_id is not None or file is not None
-        limit = 1024 if has_attachment else 4096
-        text = _safe_text(text, maximum=limit, multiline=True, allow_blank=has_attachment)
-        if _utf16_length(text) > limit:
-            raise ServiceError("Message or caption exceeds the allowed length.")
+        text, entities = _attributed_text(source, text, has_attachment=has_attachment)
         user = self._binding(user_key)
         reply_id = None
         if message_id is not None:
@@ -234,6 +252,7 @@ class OutboundSender:
                 user=user,
                 request_id=request_id,
                 text=text,
+                entities=entities,
                 reply_id=reply_id,
                 item=item,
                 upload=None,
@@ -251,6 +270,7 @@ class OutboundSender:
                 user=user,
                 request_id=request_id,
                 text=text,
+                entities=entities,
                 reply_id=reply_id,
                 item=None,
                 upload=upload,
@@ -264,6 +284,7 @@ class OutboundSender:
         user: dict[str, Any],
         request_id: str,
         text: str,
+        entities: list[dict[str, Any]],
         reply_id: int | None,
         item: dict[str, Any] | None,
         upload: FileInput | None,
@@ -319,6 +340,7 @@ class OutboundSender:
                     file_name=upload.file_name,
                     mime_type=upload.mime_type,
                     caption=text,
+                    caption_entities=entities,
                     **options,
                 )
             elif item is not None:
@@ -327,10 +349,13 @@ class OutboundSender:
                     item["attachment_kind"],
                     item["telegram_file_id"],
                     caption=text,
+                    caption_entities=entities,
                     **options,
                 )
             else:
-                message = await self._bot.send_message(user["chat_id"], text, **options)
+                message = await self._bot.send_message(
+                    user["chat_id"], text, entities=entities, **options
+                )
         except TelegramAPIError as error:
             self._store.finish_delivery(request_id, "failed", error=_FAILED)
             if error.code == 403:

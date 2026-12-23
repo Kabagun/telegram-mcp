@@ -229,7 +229,12 @@ async def test_edit_outgoing_text_scopes_target_and_deduplicates_exact_retries(s
             sent = payload(
                 await session.call_tool(
                     "send_message",
-                    {**profile, "request_id": "initial", "text": "Synthetic original text"},
+                    {
+                        **profile,
+                        "request_id": "initial",
+                        "source": "Test agent",
+                        "text": "Synthetic original text",
+                    },
                 )
             )
             [target] = payload(
@@ -243,6 +248,7 @@ async def test_edit_outgoing_text_scopes_target_and_deduplicates_exact_retries(s
                 **profile,
                 "message_id": target["id"],
                 "request_id": "first-edit",
+                "source": "Test agent",
                 "text": "Synthetic revised text",
             }
             assert payload(await session.call_tool("edit_message", edit)) == {
@@ -283,9 +289,21 @@ async def test_edit_outgoing_text_scopes_target_and_deduplicates_exact_retries(s
 
         async with connected(server, "beta") as session:
             assert (await session.call_tool("edit_message", {**edit, "profile_id": "7002"})).isError
+        header = "🤖 Агент: Test agent"
+        entity = {"type": "bold", "offset": 0, "length": len(header.encode("utf-16-le")) // 2}
         assert [args for method, args in server.telegram.calls if method == "editMessageText"] == [
-            {"chat_id": 7001, "message_id": sent["message_id"], "text": edit["text"]},
-            {"chat_id": 7001, "message_id": sent["message_id"], "text": latest["text"]},
+            {
+                "chat_id": 7001,
+                "message_id": sent["message_id"],
+                "text": f"{header}\n\n{edit['text']}",
+                "entities": [entity],
+            },
+            {
+                "chat_id": 7001,
+                "message_id": sent["message_id"],
+                "text": f"{header}\n\n{latest['text']}",
+                "entities": [entity],
+            },
         ]
         with sqlite3.connect(server.runtime.config.database_path) as database:
             assert database.execute(
@@ -293,6 +311,7 @@ async def test_edit_outgoing_text_scopes_target_and_deduplicates_exact_retries(s
             ).fetchall() == [(None, None), (None, None)]
             assert edit["text"] not in "\n".join(database.iterdump())
             assert latest["text"] not in "\n".join(database.iterdump())
+            assert edit["source"] not in "\n".join(database.iterdump())
 
 
 @pytest.mark.parametrize(("code", "status"), [(400, "failed"), (502, "unknown")])
@@ -308,6 +327,7 @@ async def test_edit_status_is_sanitized_and_reused_after_telegram_error(server, 
                 "profile_id": "7001",
                 "message_id": target["id"],
                 "request_id": "edit-error",
+                "source": "Test agent",
                 "text": "Synthetic revised text",
             }
             first = payload(await session.call_tool("edit_message", args))
@@ -336,6 +356,7 @@ async def test_universal_send_runtime_keeps_private_target_reply_file_and_dedup(
             arguments = {
                 "profile_id": "7001",
                 "request_id": "synthetic-universal-text",
+                "source": "Test agent",
                 "text": "Synthetic universal text",
             }
             sent = payload(await session.call_tool("send_message", arguments))
@@ -374,7 +395,9 @@ async def test_universal_send_runtime_keeps_private_target_reply_file_and_dedup(
             assert attachment["status"] == "sent"
             assert len(server.telegram.sends) == 3
             assert server.telegram.sends[-1]["chat_id"] == 7001
-            assert server.telegram.sends[-1]["caption"] == arguments["text"]
+            assert server.telegram.sends[-1]["caption"] == (
+                "🤖 Агент: Test agent\n\n" + arguments["text"]
+            )
             assert server.telegram.sends[-1]["document"] == "synthetic-file-11"
             assert server.telegram.downloads == 0
             for denied in (
@@ -432,6 +455,7 @@ async def test_oauth_mixed_history_fetches_only_own_outgoing_and_preserves_conne
                     {
                         "profile_id": "7001",
                         "request_id": "reply-to-outgoing",
+                        "source": "Test agent",
                         "text": "Synthetic",
                         "message_id": items[-1]["id"],
                     },

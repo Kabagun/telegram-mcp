@@ -170,7 +170,8 @@ async def test_discovery_has_current_tools_and_typed_file_contract(fixture):
         assert "maximum returned ID" in history.description
         send = tools["send_message"]
         assert send.meta == {"openai/fileParams": ["file"]}
-        assert set(send.inputSchema["required"]) == {"profile_id", "request_id"}
+        assert set(send.inputSchema["required"]) == {"profile_id", "request_id", "source"}
+        assert "source" in tools["edit_message"].inputSchema["required"]
         file = send.inputSchema["$defs"]["OutgoingFile"]
         assert set(file["required"]) == {"download_url", "file_id"}
         assert set(file["properties"]) == {"download_url", "file_id", "mime_type", "file_name"}
@@ -189,11 +190,24 @@ async def test_discovery_has_current_tools_and_typed_file_contract(fixture):
         assert "ask the user if no account or several accounts match" in initialized.instructions
         # Cached clients retain their previous call handler without rediscovering it.
         assert len(payload(await session.call_tool("find_users", {}))) == 2
-        denied = await session.call_tool("send_message", {"request_id": "missing-profile"})
+        denied = await session.call_tool(
+            "send_message",
+            {"request_id": "missing-profile", "source": "Test agent", "text": "Synthetic"},
+        )
         assert denied.isError
         denied = await session.call_tool(
             "send_message",
-            {"profile_id": "7001", "request_id": "invalid-file", "file": {"file_id": "file"}},
+            {"profile_id": "7001", "request_id": "missing-source", "text": "Synthetic"},
+        )
+        assert denied.isError
+        denied = await session.call_tool(
+            "send_message",
+            {
+                "profile_id": "7001",
+                "request_id": "invalid-file",
+                "source": "Test agent",
+                "file": {"file_id": "file"},
+            },
         )
         assert denied.isError
         for optional in ("mime_type", "file_name"):
@@ -202,6 +216,7 @@ async def test_discovery_has_current_tools_and_typed_file_contract(fixture):
                 {
                     "profile_id": "7001",
                     "request_id": "invalid-null-file-metadata",
+                    "source": "Test agent",
                     "file": {
                         "download_url": "https://files.example.test/synthetic",
                         "file_id": "synthetic-client-file",
@@ -320,7 +335,12 @@ async def test_send_accepts_file_with_omitted_optional_metadata(fixture):
     async with create_connected_server_and_client_session(fixture.mcp) as session:
         result = await session.call_tool(
             "send_message",
-            {"profile_id": "7001", "request_id": "minimal-client-file", "file": file},
+            {
+                "profile_id": "7001",
+                "request_id": "minimal-client-file",
+                "source": "Test agent",
+                "file": file,
+            },
         )
         assert not result.isError
         assert fixture.sender.calls[0]["file"] == file
@@ -337,7 +357,13 @@ async def test_operator_profiles_are_minimal_and_explicit_selection_is_required(
         assert "Ask the user which account" in ambiguous.content[0].text
         for profile_id in ("synthetic-alpha", "@synthetic_alpha", "07001", "-100123", "7003"):
             result = await session.call_tool(
-                "send_message", {"profile_id": profile_id, "request_id": "invalid", "text": "x"}
+                "send_message",
+                {
+                    "profile_id": profile_id,
+                    "request_id": "invalid",
+                    "source": "Test agent",
+                    "text": "x",
+                },
             )
             assert result.isError
         fixture.store.set_active_by_telegram(7002, False)
@@ -393,6 +419,7 @@ async def test_send_delegates_text_file_reply_and_schedule_with_oauth_request_sc
         arguments = {
             "profile_id": "7001",
             "request_id": "synthetic-shared-request",
+            "source": "Test agent",
             "text": "Synthetic caption",
             "message_id": fixture.own["id"],
             "file": file,
@@ -410,6 +437,7 @@ async def test_send_delegates_text_file_reply_and_schedule_with_oauth_request_sc
         assert fixture.sender.calls[0] == {
             "user_key": ALPHA["user_key"],
             "request_id": "oauth:" + digest,
+            "source": "Test agent",
             "text": arguments["text"],
             "message_id": fixture.own["id"],
             "attachment_id": None,
@@ -419,7 +447,12 @@ async def test_send_delegates_text_file_reply_and_schedule_with_oauth_request_sc
         }
         await beta.call_tool(
             "send_message",
-            {"profile_id": "7002", "request_id": arguments["request_id"], "text": "Synthetic"},
+            {
+                "profile_id": "7002",
+                "request_id": arguments["request_id"],
+                "source": "Test agent",
+                "text": "Synthetic",
+            },
         )
         assert fixture.sender.calls[1]["request_id"] != fixture.sender.calls[0]["request_id"]
         assert fixture.sender.calls[1]["user_key"] == BETA["user_key"]
@@ -428,6 +461,7 @@ async def test_send_delegates_text_file_reply_and_schedule_with_oauth_request_sc
             {
                 "profile_id": "7001",
                 "request_id": "stored",
+                "source": "Test agent",
                 "delay_seconds": 300,
                 "attachment_id": fixture.own["attachment"]["id"],
             },
@@ -450,7 +484,13 @@ async def test_send_rejects_foreign_profiles_messages_and_attachments_before_del
             )
         for options in denied:
             result = await alpha.call_tool(
-                "send_message", {"request_id": "denied", "text": "Synthetic", **options}
+                "send_message",
+                {
+                    "request_id": "denied",
+                    "source": "Test agent",
+                    "text": "Synthetic",
+                    **options,
+                },
             )
             assert result.isError
             assert "Access denied." in result.content[0].text

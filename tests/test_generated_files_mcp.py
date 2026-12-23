@@ -83,6 +83,7 @@ async def _assert_native_generated_pdf(tmp_path, monkeypatch, host, query):
             arguments = {
                 "profile_id": "7001",
                 "request_id": "generated-pdf-send",
+                "source": "Test agent",
                 "file": file,
             }
             first = await session.call_tool("send_message", arguments)

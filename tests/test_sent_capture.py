@@ -133,7 +133,9 @@ def system(tmp_path):
 async def send_text(system, route, request_id="synthetic-send", text=TEXT):
     if route == "service":
         return await system.service.ping_user("one", text, request_id)
-    return await system.sender.send(user_key="one", text=text, request_id=request_id)
+    return await system.sender.send(
+        source="Test agent", user_key="one", text=text, request_id=request_id
+    )
 
 
 def assert_no_outgoing_content_persisted(system):
@@ -197,7 +199,9 @@ async def test_request_retry_after_restart_does_not_resend_or_duplicate_index(sy
             InboundController(store, inbox, system.bot),
             max_attachment_bytes=1024,
         )
-        duplicate = await restarted.send(user_key="one", text=TEXT, request_id="synthetic-send")
+        duplicate = await restarted.send(
+            source="Test agent", user_key="one", text=TEXT, request_id="synthetic-send"
+        )
     assert duplicate == {**first, "duplicate": True}
     assert len(system.bot.calls) == 1
     assert system.inbox.list_messages(direction="outgoing", include_direction=True) == original
@@ -228,7 +232,7 @@ async def test_private_file_send_indexes_ack_metadata_without_caption_or_bytes(s
         original = system.inbox.list_messages()[0]
         options = {"attachment_id": original["attachment"]["id"]}
     result = await system.sender.send(
-        user_key="one", request_id="synthetic-file", text=CAPTION, **options
+        source="Test agent", user_key="one", request_id="synthetic-file", text=CAPTION, **options
     )
     assert result["status"] == "sent"
     row = system.inbox.list_messages(direction="outgoing", include_direction=True)[0]
@@ -247,7 +251,7 @@ async def test_private_file_send_indexes_ack_metadata_without_caption_or_bytes(s
         assert len(system.downloader.calls) == 1
     assert_no_outgoing_content_persisted(system)
     duplicate = await system.sender.send(
-        user_key="one", request_id="synthetic-file", text=CAPTION, **options
+        source="Test agent", user_key="one", request_id="synthetic-file", text=CAPTION, **options
     )
     assert duplicate == {**result, "duplicate": True}
     assert len(system.bot.calls) == 1
@@ -334,10 +338,18 @@ async def test_reply_to_own_outgoing_uses_native_id_and_indexes_the_new_reply(sy
         duplicate = await system.service.reply_message(target, TEXT, "synthetic-reply")
     else:
         reply = await system.sender.send(
-            user_key="one", text=TEXT, request_id="synthetic-reply", message_id=target["id"]
+            source="Test agent",
+            user_key="one",
+            text=TEXT,
+            request_id="synthetic-reply",
+            message_id=target["id"],
         )
         duplicate = await system.sender.send(
-            user_key="one", text=TEXT, request_id="synthetic-reply", message_id=target["id"]
+            source="Test agent",
+            user_key="one",
+            text=TEXT,
+            request_id="synthetic-reply",
+            message_id=target["id"],
         )
     assert reply["status"] == "sent"
     assert duplicate == {**reply, "duplicate": True}
@@ -366,6 +378,7 @@ async def test_outgoing_reply_target_cannot_cross_a_binding_or_accept_raw_native
         bind(system.store, "one", 7003)
     with pytest.raises(ServiceError, match="Reply target is unavailable"):
         await system.sender.send(
+            source="Test agent",
             user_key=user_key,
             text=TEXT,
             request_id="synthetic-foreign-reply",

@@ -334,6 +334,7 @@ async def test_oauth_forwarded_files_stay_with_actual_forwarder_and_own_reply_us
                     {
                         "profile_id": "7001",
                         "request_id": "foreign-reply",
+                        "source": "Test agent",
                         "message_id": foreign["id"],
                         "text": "Synthetic reply",
                     },
@@ -343,6 +344,7 @@ async def test_oauth_forwarded_files_stay_with_actual_forwarder_and_own_reply_us
                     {
                         "profile_id": "7001",
                         "request_id": "foreign-file",
+                        "source": "Test agent",
                         "attachment_id": foreign["attachment"]["id"],
                     },
                 ),
@@ -367,6 +369,7 @@ async def test_oauth_forwarded_files_stay_with_actual_forwarder_and_own_reply_us
                     {
                         "profile_id": "7001",
                         "request_id": "own-forwarded-file-reply",
+                        "source": "Test agent",
                         "attachment_id": own["attachment"]["id"],
                         "message_id": own["id"],
                         "text": "Synthetic file reply",

@@ -74,6 +74,35 @@ async def test_send_message_is_plain_text_and_supports_explicit_entities_and_thr
     assert all("parse_mode" not in payload for payload in payloads)
 
 
+async def test_resend_attachment_sends_caption_entities_as_json_array():
+    payloads = []
+
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"ok": True, "result": {"message_id": 9, "chat": {"id": 7001}}}
+        )
+
+    bot, http_client = make_client(handler)
+    entities = [{"type": "bold", "offset": 0, "length": 20}]
+    async with http_client:
+        await bot.send_attachment(
+            7001,
+            "document",
+            "synthetic-file-id",
+            caption="🤖 Агент: Test agent",
+            caption_entities=entities,
+        )
+    assert payloads == [
+        {
+            "chat_id": 7001,
+            "document": "synthetic-file-id",
+            "caption": "🤖 Агент: Test agent",
+            "caption_entities": entities,
+        }
+    ]
+
+
 async def test_get_updates_requests_selected_types_and_long_read_timeout():
     calls = []
 

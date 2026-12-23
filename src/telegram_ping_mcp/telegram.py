@@ -440,10 +440,11 @@ class TelegramClient:
         file_name: str,
         mime_type: str,
         caption: str = "",
+        caption_entities: list[dict[str, Any]] | None = None,
         reply_to_message_id: int | None = None,
         disable_notification: bool = False,
     ) -> dict[str, Any]:
-        """Upload a bounded in-memory file once, with a plain-text caption."""
+        """Upload a bounded in-memory file once, with optional caption entities."""
         if (
             not _is_int(chat_id)
             or not 1 <= chat_id <= 2**63 - 1
@@ -474,6 +475,8 @@ class TelegramClient:
         ):
             raise ValueError("Telegram file upload is invalid.")
         payload: dict[str, Any] = {"chat_id": chat_id, "caption": caption}
+        if caption_entities is not None:
+            payload["caption_entities"] = json.dumps(caption_entities, ensure_ascii=False)
         if disable_notification:
             payload["disable_notification"] = True
         if reply_to_message_id is not None:
@@ -566,13 +569,14 @@ class TelegramClient:
         file_id: str,
         *,
         caption: str = "",
+        caption_entities: list[dict[str, Any]] | None = None,
         message_thread_id: int | None = None,
         reply_to_message_id: int | None = None,
     ) -> dict[str, Any]:
         """Resend one known Telegram file ID using its original media type.
 
         URLs, local paths and uploads are deliberately not supported. Captions
-        are plain text, and a missing reply target must cause Telegram to reject.
+        support explicit entities, and a missing reply target must cause Telegram to reject.
         """
         if not _is_int(chat_id) or not -(2**63 - 1) <= chat_id <= 2**63 - 1 or chat_id == 0:
             raise ValueError("Telegram chat identifier is invalid.")
@@ -589,6 +593,8 @@ class TelegramClient:
         if len(caption.encode("utf-16-le")) // 2 > 1024:
             raise ValueError("Telegram caption exceeds the allowed length.")
         payload: dict[str, Any] = {"chat_id": chat_id, kind: file_id, "caption": caption}
+        if caption_entities is not None:
+            payload["caption_entities"] = caption_entities
         if message_thread_id is not None:
             if not _is_int(message_thread_id) or not 1 <= message_thread_id <= 2**63 - 1:
                 raise ValueError("Telegram topic identifier is invalid.")

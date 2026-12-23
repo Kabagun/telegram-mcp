@@ -230,12 +230,20 @@ MCP-токен даёт операторский доступ; его нельз
 | `get_profiles()` | Доступные активные профили: стабильный `id`, имя и nickname. |
 | `get_messages(profile_id?, message_id?, after_id?, limit?, direction?)` | Переписка или одно сообщение. `direction`: `all` (по умолчанию), `incoming`, `outgoing`. Курсор `after_id`, до 100 элементов за запрос. |
 | `get_attachment(attachment_id)` | Содержимое файла по `attachment.id` из входящего. |
-| `send_message(profile_id, request_id, text?, message_id?, attachment_id?, file?, send_at?, delay_seconds?)` | Отправить текст или файл выбранному профилю; `message_id` задаёт ответ на входящее или исходящее из индекса. |
-| `edit_message(profile_id, message_id, text, request_id)` | Заменить текст исходящего сообщения бота в том же личном диалоге. Используйте локальный `id` из `get_messages(direction="outgoing")` и новый `request_id` для каждой правки. |
+| `send_message(profile_id, request_id, source, text?, message_id?, attachment_id?, file?, send_at?, delay_seconds?)` | Отправить текст или файл выбранному профилю с заголовком источника; `message_id` задаёт ответ на входящее или исходящее из индекса. |
+| `edit_message(profile_id, message_id, text, request_id, source)` | Заменить текст исходящего сообщения бота в том же личном диалоге. Используйте локальный `id` из `get_messages(direction="outgoing")` и новый `request_id` для каждой правки. |
 | `get_profile()` | Служебная идентификация текущего OAuth-аккаунта для ChatGPT; отмечена как private/app и не предназначена для выбора получателя. |
 
 Например: `get_profiles` → выбор аккаунта → `get_messages` → `get_attachment` →
-`send_message` с выбранным `profile_id` и при необходимости `message_id` входящего.
+`send_message` с выбранным `profile_id`, названием источника `source` и при необходимости
+`message_id` входящего.
+
+Обязательное поле `source` содержит название AI-чата, задачи или автоматизации (одна строка,
+до 128 символов). Если название недоступно, агент указывает короткое описание своей задачи.
+Бот добавляет жирный заголовок **🤖 Агент: Название задачи** над текстом или подписью файла.
+Заголовок входит в лимит Telegram. При редактировании передайте прежний `source` и текст
+сообщения без заголовка; для старых сообщений укажите название текущей задачи.
+Название сообщает сам вызывающий агент.
 
 ### Чтение отправленных сообщений
 
