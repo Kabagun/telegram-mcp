@@ -171,6 +171,11 @@ async def test_discovery_has_current_tools_and_typed_file_contract(fixture):
         send = tools["send_message"]
         assert send.meta == {"openai/fileParams": ["file"]}
         assert set(send.inputSchema["required"]) == {"profile_id", "request_id", "source"}
+        source_description = send.inputSchema["properties"]["source"]["description"]
+        for description in (initialized.instructions, send.description, source_description):
+            assert "ThinkPad T14 price watch" in description
+            assert "generic labels such as 'automation'" in description
+        assert "infer it from the task instructions" in source_description
         assert "source" in tools["edit_message"].inputSchema["required"]
         file = send.inputSchema["$defs"]["OutgoingFile"]
         assert set(file["required"]) == {"download_url", "file_id"}

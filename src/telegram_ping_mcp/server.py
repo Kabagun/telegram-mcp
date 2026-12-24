@@ -87,7 +87,13 @@ AgentSource = Annotated[
     Field(
         min_length=1,
         max_length=MAX_SOURCE_LENGTH,
-        description="Title of the AI chat, task or automation, or a descriptive agent name.",
+        description=(
+            "A short label naming the specific topic or purpose of this conversation or task. "
+            "For a scheduled run, infer it from the task instructions or use its descriptive "
+            "title. Name what the task monitors or does, for example 'ThinkPad T14 price watch' "
+            "or 'USD exchange rate alerts'. Choose it yourself in the recipient's language. "
+            "Avoid generic labels such as 'automation', 'agent', or 'ChatGPT'."
+        ),
     ),
 ]
 
@@ -447,8 +453,10 @@ def create_mcp(runtime: Runtime) -> FastMCP:
         "A sent status means Telegram accepted the message, not delivery or reading. "
         "Use get_profiles to identify eligible Telegram accounts, get_messages to read their "
         "conversation, get_attachment to read a file, and send_message for text, files, "
-        "or replies. Every send requires source: the name of the current AI chat, task, "
-        "or automation. If its title is unavailable, supply a short descriptive agent name. "
+        "or replies. Every send requires source, a short label for the specific chat topic "
+        "or task purpose. For scheduled runs, use a descriptive title or infer a topic from "
+        "the task instructions, such as 'ThinkPad T14 price watch'. Choose it yourself in the "
+        "recipient's language and avoid generic labels such as 'automation' or 'agent'. "
         "The server renders the source above the text or caption; omit it from the body. "
         "When a Telegram request clearly adds to or corrects an earlier bot message, "
         "edit that message in place even if the user does not explicitly say 'edit'. "
@@ -653,8 +661,10 @@ def create_mcp(runtime: Runtime) -> FastMCP:
 
         Always provide profile_id from get_profiles; never guess an account when the
         user has not selected among several. Reuse request_id only for exact retries.
-        source is required: the current chat, task, or automation title, or a short
-        descriptive agent name if the title is unavailable (single line, 1..128 characters).
+        Choose source yourself from the chat topic or task purpose, in the recipient's
+        language (single line, 1..128 characters). For an automation, use a descriptive task
+        title or infer a short label from its instructions. Name the activity and subject,
+        such as 'ThinkPad T14 price watch'. Avoid generic labels such as 'automation' or 'agent'.
         The bot renders a bold source header. Provide only the message body in text.
         The header counts toward the Telegram text/caption length limit.
         message_id replies to an indexed incoming or sent message belonging to this account.
